@@ -1,0 +1,18 @@
+{
+    "id": "reverse-proxy",
+    "name": "Reverse Proxy",
+    "author": "Huguitis",
+    "version": "1.0.0",
+    "description": "Let your users create and manage Nginx reverse proxies (with optional Let's Encrypt or manual SSL) for their game servers, straight from the panel.",
+    "category": "plugin",
+    "url": "https://github.com/Huguitis/ReverseProxyPelican",
+    "update_url": null,
+    "namespace": "ReverseProxy",
+    "class": "ReverseProxyPlugin",
+    "panels": [
+        "admin",
+        "server"
+    ],
+    "panel_version": null,
+    "composer_packages": null
+}
