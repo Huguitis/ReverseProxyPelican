@@ -18,6 +18,9 @@ return [
         'certs_path' => env('REVERSE_PROXY_CERTS_PATH', '/etc/nginx/pelican-proxy/certs'),
         'test_command' => env('REVERSE_PROXY_TEST_COMMAND', 'nginx -t'),
         'reload_command' => env('REVERSE_PROXY_RELOAD_COMMAND', 'nginx -s reload'),
+
+        // Read to reject domains that another site on this host already serves.
+        'main_config' => env('REVERSE_PROXY_NGINX_CONFIG', '/etc/nginx/nginx.conf'),
         'command_timeout' => (int) env('REVERSE_PROXY_COMMAND_TIMEOUT', 120),
 
         // Nginx 1.25.1+ uses `http2 on;` instead of `listen ... http2`.

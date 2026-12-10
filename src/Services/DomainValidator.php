@@ -9,7 +9,10 @@ use ReverseProxy\Support\NginxConfigBuilder;
 
 class DomainValidator
 {
-    public function __construct(private readonly NginxConfigBuilder $builder) {}
+    public function __construct(
+        private readonly NginxConfigBuilder $builder,
+        private readonly NginxSiteScanner $sites,
+    ) {}
 
     public function validate(string $domain, ?ServerProxy $ignore = null): string
     {
@@ -18,6 +21,7 @@ class DomainValidator
         $this->assertNotReserved($domain);
         $this->assertPermitted($domain);
         $this->assertAvailable($domain, $ignore);
+        $this->assertNotServedByNginx($domain);
         $this->assertResolves($domain);
 
         return $domain;
@@ -70,6 +74,15 @@ class DomainValidator
 
         if ($taken) {
             throw new ProxyException(trans('reverse-proxy::strings.errors.domain_taken', ['domain' => $domain]));
+        }
+    }
+
+    private function assertNotServedByNginx(string $domain): void
+    {
+        $name = $this->sites->findConflict($domain);
+
+        if ($name !== null) {
+            throw new ProxyException(trans('reverse-proxy::strings.errors.domain_in_nginx', ['domain' => $domain, 'name' => $name]));
         }
     }
 

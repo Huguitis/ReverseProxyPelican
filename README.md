@@ -39,10 +39,12 @@ unzip -q reverse-proxy.zip
 mv ReverseProxyPelican-main /var/www/pelican/plugins/reverse-proxy
 chown -R www-data:www-data /var/www/pelican/plugins/reverse-proxy
 cd /var/www/pelican
-php artisan p:plugin:install reverse-proxy
+sudo -u www-data php artisan p:plugin:install reverse-proxy
 ```
 
 The folder name must be `reverse-proxy`, matching the plugin id. Avoid installing with `git clone`: the panel stores the install state inside `plugin.json`, so `git pull` would conflict on later updates.
+
+Always run `artisan` as the web user (`sudo -u www-data php artisan ...`). Running it as root leaves root-owned files in `storage/` that the panel can no longer write to.
 
 ### 2. Run the setup script
 
@@ -73,18 +75,18 @@ From 1.1.0 on, new versions appear on **Admin → Plugins** and install with the
 After updating, restart the queue worker so it picks up the new code:
 
 ```bash
-php artisan queue:restart
+sudo -u www-data php artisan queue:restart
 ```
 
 ### Upgrading from 1.0.0
 
-1.0.0 has no update URL, so import the new zip through **Admin → Plugins → Import** (or replace the folder as in the command-line install above), then run as root:
+1.0.0 has no update URL, so import the new zip through **Admin → Plugins → Import** (or replace the folder as in the command-line install above), then run:
 
 ```bash
 cd /var/www/pelican
-php artisan migrate --force
-php artisan optimize:clear
-php artisan queue:restart
+sudo -u www-data php artisan migrate --force
+sudo -u www-data php artisan optimize:clear
+sudo -u www-data php artisan queue:restart
 sudo bash plugins/reverse-proxy/scripts/setup.sh
 ```
 
@@ -104,6 +106,7 @@ Most settings can be changed from the plugin's settings page (admin → Plugins 
 | `REVERSE_PROXY_CERTS_PATH` | `/etc/nginx/pelican-proxy/certs` | Where manual certificates are stored. |
 | `REVERSE_PROXY_TEST_COMMAND` | `nginx -t` | Validation command run before every reload. |
 | `REVERSE_PROXY_RELOAD_COMMAND` | `nginx -s reload` | Nginx reload command. |
+| `REVERSE_PROXY_NGINX_CONFIG` | `/etc/nginx/nginx.conf` | Main Nginx config, followed through its includes to find domains other sites already serve. |
 | `REVERSE_PROXY_COMMAND_TIMEOUT` | `120` | Max seconds for any shell command. |
 | `REVERSE_PROXY_HTTP2_DIRECTIVE` | `false` | Use `http2 on;` (Nginx 1.25.1+) instead of `listen ... http2`. |
 | `REVERSE_PROXY_WEBSOCKETS` | `true` | Include WebSocket upgrade headers. |
@@ -123,7 +126,7 @@ Most settings can be changed from the plugin's settings page (admin → Plugins 
 | `REVERSE_PROXY_PROBE_HOST` | `127.0.0.1` | Address used to read the certificate Nginx serves. |
 | `REVERSE_PROXY_EXPIRY_WARNING_DAYS` | `14` | Certificates expiring sooner are highlighted. |
 
-The panel's own domain and every node FQDN are always rejected.
+The panel's own domain and every node FQDN are always rejected. So is any domain another Nginx site on the host already serves, including through wildcard (`*.example.com`, `.example.com`, `www.example.*`) and regex server names. Catch-all regexes are ignored.
 
 ---
 

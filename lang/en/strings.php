@@ -103,6 +103,7 @@ return [
         'domain_unresolved' => '":domain" does not resolve yet. Add an A/AAAA record pointing to this host and try again.',
         'domain_wrong_target' => '":domain" points to :found, but it must point to :expected.',
         'domain_conflict' => '":domain" is already served by another site on this host.',
+        'domain_in_nginx' => '":domain" is already served by another site on this host (server_name :name).',
         'host_wildcard' => 'Cannot proxy to the wildcard address ":host". Pick an allocation with a routable IP or ask an admin to set an alias on it.',
         'host_invalid' => '":host" is not a valid upstream host.',
         'port_invalid' => '":port" is not a valid port.',

@@ -103,6 +103,7 @@ return [
         'domain_unresolved' => '":domain" todavía no resuelve. Añade un registro A/AAAA que apunte a este host e inténtalo de nuevo.',
         'domain_wrong_target' => '":domain" apunta a :found, pero debe apuntar a :expected.',
         'domain_conflict' => '":domain" ya lo sirve otro sitio en este host.',
+        'domain_in_nginx' => '":domain" ya lo sirve otro sitio en este host (server_name :name).',
         'host_wildcard' => 'No se puede hacer proxy a la dirección comodín ":host". Elige una asignación con una IP enrutable o pide a un administrador que le ponga un alias.',
         'host_invalid' => '":host" no es un host de destino válido.',
         'port_invalid' => '":port" no es un puerto válido.',

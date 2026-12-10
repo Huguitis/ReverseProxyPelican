@@ -60,12 +60,14 @@ class NginxProxyService
 
         $this->removeVhost($domain);
 
-        if ($proxy->ssl_mode === SslMode::Manual) {
-            $this->certificates->removeManual($domain);
-        }
-
-        if ($proxy->ssl_mode === SslMode::LetsEncrypt) {
-            $this->certificates->deleteLetsEncrypt($domain);
+        try {
+            match ($proxy->ssl_mode) {
+                SslMode::Manual => $this->certificates->removeManual($domain),
+                SslMode::LetsEncrypt => $this->certificates->deleteLetsEncrypt($domain),
+                SslMode::None => null,
+            };
+        } catch (Throwable $exception) {
+            report($exception);
         }
     }
 
