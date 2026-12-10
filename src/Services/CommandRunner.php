@@ -2,12 +2,13 @@
 
 namespace ReverseProxy\Services;
 
+use Illuminate\Contracts\Process\ProcessResult;
 use Illuminate\Support\Facades\Process;
 use ReverseProxy\Exceptions\CommandException;
 
 class CommandRunner
 {
-    public function run(string $command): string
+    public function run(string $command): ProcessResult
     {
         $timeout = (int) config('reverse-proxy.nginx.command_timeout', 120);
 
@@ -21,6 +22,6 @@ class CommandRunner
             );
         }
 
-        return $result->output();
+        return $result;
     }
 }

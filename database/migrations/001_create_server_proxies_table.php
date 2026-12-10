@@ -1,9 +1,11 @@
 <?php
 
-use ReverseProxy\Models\ServerProxy;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use ReverseProxy\Models\ServerProxy;
+use ReverseProxy\Services\NginxProxyService;
+use ReverseProxy\Services\ProxyManager;
 
 return new class extends Migration
 {
@@ -29,14 +31,19 @@ return new class extends Migration
 
     public function down(): void
     {
-        // Let each model clean up its Nginx vhost / certificates before the
-        // table is dropped instead of orphaning files on disk.
-        ServerProxy::all()->each(function (ServerProxy $proxy) {
+        ServerProxy::query()->lazyById()->each(function (ServerProxy $proxy) {
             try {
-                $proxy->delete();
-            } catch (Throwable) {
+                app(ProxyManager::class)->delete($proxy, force: true);
+            } catch (Throwable $exception) {
+                report($exception);
             }
         });
+
+        try {
+            app(NginxProxyService::class)->removeSupportFiles();
+        } catch (Throwable $exception) {
+            report($exception);
+        }
 
         Schema::dropIfExists('server_proxies');
     }

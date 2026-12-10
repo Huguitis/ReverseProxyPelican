@@ -1,12 +1,14 @@
 # Reverse Proxy
 
-A [Pelican Panel](https://pelican.dev) plugin that lets users create and manage Nginx reverse proxies for their game servers — point a custom domain at a server allocation, with HTTP-only, Let's Encrypt or manual SSL.
+A [Pelican Panel](https://pelican.dev) plugin that lets users create and manage Nginx reverse proxies for their game servers: point a custom domain at a server allocation, with HTTP-only, Let's Encrypt or manual SSL.
 
 ---
 
 ## How it works
 
-Users open the **Reverse Proxies** tab on their server, pick a domain and allocation, choose an SSL mode and hit create. The plugin writes a vhost file, runs `nginx -t` (rolling back if it fails), then reloads Nginx. For Let's Encrypt it handles the ACME challenge automatically; renewals are handled by certbot's own timer.
+Users open the **Reverse Proxies** tab on their server, pick a domain and allocation, choose an SSL mode and hit create. The proxy is saved as *Applying* and a queued job writes the vhost, runs `nginx -t` and reloads Nginx. For Let's Encrypt it also answers the ACME challenge and requests the certificate. When the job finishes the proxy turns *Active* (or *Failed* with the reason), and the user gets a notification.
+
+If anything goes wrong the previous vhost is restored, so a failed re-sync never takes a working site offline. Proxies can be edited afterwards (allocation, SSL mode, certificate) without deleting them.
 
 Generated vhosts include HTTP→HTTPS redirects, HTTP/2, TLS 1.2/1.3 and WebSocket upgrade headers by default.
 
@@ -14,11 +16,11 @@ Generated vhosts include HTTP→HTTPS redirects, HTTP/2, TLS 1.2/1.3 and WebSock
 
 ## Requirements
 
-- Nginx on the host that will terminate traffic (usually the panel host).
+- Pelican Panel `1.0.0-rc.5` or newer, with its **queue worker** and **scheduler** (cron) running, as in the standard Pelican install.
+- Nginx on the host that terminates traffic (usually the panel host).
 - certbot for automatic SSL (`apt install certbot`).
-- The panel web user needs write access to the vhost directory and permission to run `nginx -t`, `nginx -s reload` and certbot — the setup script handles all of this.
 
-The proxy host must be able to reach each server's allocation `ip:port`. DNS for proxied domains must point at the proxy host before requesting a Let's Encrypt certificate. Servers with wildcard allocations (`0.0.0.0` / `::`) are not eligible.
+The proxy host must be able to reach each server's allocation `ip:port`. DNS for proxied domains must point at the proxy host. Allocations on a wildcard address (`0.0.0.0` / `::`) can only be used if they have an alias.
 
 ---
 
@@ -35,33 +37,37 @@ cd /var/www/pelican
 php artisan p:plugin:install
 ```
 
-Or upload the zip through the admin Plugins page and install from there.
+Or upload the zip through the admin Plugins page and install from there. Later updates show up on the Plugins page and install with one click.
 
 ### 2. Run the setup script
 
-The plugin runs as the web user, but Nginx and certbot need root. Run this once and it handles everything: creates the directories, installs a scoped sudoers rule and writes the necessary vars to `.env`.
+The plugin runs as the web user, but Nginx and certbot need root. Run this once as root:
 
 ```bash
 sudo bash plugins/reverse-proxy/scripts/setup.sh
 ```
 
-Pass the web user explicitly if auto-detection is wrong:
+It creates the directories, installs a scoped sudoers rule and a certbot wrapper, adds a certbot renewal hook that reloads Nginx, detects your Nginx version and writes the necessary values to `.env`. Pass the web user explicitly if auto-detection is wrong:
 
 ```bash
 sudo bash plugins/reverse-proxy/scripts/setup.sh www-data
 ```
 
-After this the **Create proxy** button works with no further configuration.
+### 3. Set per-server limits and permissions
 
-### 3. Set per-server limits
+Every server starts with a proxy limit of 0. Raise it on the admin server-edit page: open the **Reverse Proxies** tab, set **Limit** and save.
 
-Every server starts with a proxy limit of 0. Raise it on the admin server-edit page: open the **Reverse Proxies** tab, set **Limit** and save — same as the backup or allocation limit.
+Server owners can always manage their proxies. Subusers need the **Reverse Proxies** permissions (read, create, update, delete) in the server's Users page. Admins without root need the **Server Proxy** permissions on their role.
+
+### Upgrading from 1.0.0
+
+Re-run `setup.sh` after updating. It replaces the old sudoers rule, which allowed any certbot arguments, with the restricted wrapper, and installs the renewal hook so renewed certificates are actually served.
 
 ---
 
 ## Configuration
 
-Settings live in `config/reverse-proxy.php` and are overridable via `.env`:
+Most settings can be changed from the plugin's settings page (admin → Plugins → Reverse Proxy). They are stored in `.env`:
 
 | `.env` key | Default | Description |
 |---|---|---|
@@ -70,31 +76,61 @@ Settings live in `config/reverse-proxy.php` and are overridable via `.env`:
 | `REVERSE_PROXY_TEST_COMMAND` | `nginx -t` | Validation command run before every reload. |
 | `REVERSE_PROXY_RELOAD_COMMAND` | `nginx -s reload` | Nginx reload command. |
 | `REVERSE_PROXY_COMMAND_TIMEOUT` | `120` | Max seconds for any shell command. |
+| `REVERSE_PROXY_HTTP2_DIRECTIVE` | `false` | Use `http2 on;` (Nginx 1.25.1+) instead of `listen ... http2`. |
 | `REVERSE_PROXY_WEBSOCKETS` | `true` | Include WebSocket upgrade headers. |
 | `REVERSE_PROXY_HSTS` | `false` | Send HSTS header on SSL vhosts. |
 | `REVERSE_PROXY_EXTRA_LOCATION` | – | Extra directives injected into each `location /`. |
+| `REVERSE_PROXY_ALLOWED_DOMAINS` | – | Comma separated. If set, only these domains and their subdomains are accepted. |
+| `REVERSE_PROXY_BLOCKED_DOMAINS` | – | Comma separated domains (and their subdomains) that can never be used. |
+| `REVERSE_PROXY_DNS_CHECK` | `true` | Require the domain to resolve before a proxy is created. |
+| `REVERSE_PROXY_PUBLIC_IPS` | – | Comma separated. If set, the domain must resolve to one of these IPs. |
 | `REVERSE_PROXY_LETSENCRYPT` | `false` | Enable the Let's Encrypt SSL mode. |
 | `REVERSE_PROXY_LETSENCRYPT_EMAIL` | – | Contact email for ACME (required for LE). |
-| `REVERSE_PROXY_LETSENCRYPT_WEBROOT` | `/var/www/letsencrypt` | Webroot the ACME challenge is served from. |
+| `REVERSE_PROXY_LETSENCRYPT_WEBROOT` | `/var/www/letsencrypt` | Webroot the ACME challenge is served from. Re-run `setup.sh` after changing it. |
 | `REVERSE_PROXY_LETSENCRYPT_LIVE` | `/etc/letsencrypt/live` | certbot's live certificate directory. |
-| `REVERSE_PROXY_CERTBOT` | `certbot` | certbot binary path. |
+| `REVERSE_PROXY_CERTBOT` | `certbot` | certbot command. `setup.sh` points it at the wrapper. |
 | `REVERSE_PROXY_LETSENCRYPT_STAGING` | `false` | Use the LE staging endpoint while testing. |
-| `REVERSE_PROXY_LETSENCRYPT_DELETE` | `false` | Run `certbot delete` when a proxy is removed. |
+| `REVERSE_PROXY_LETSENCRYPT_DELETE` | `false` | Run `certbot delete` when a proxy is removed or stops using LE. |
+| `REVERSE_PROXY_PROBE_HOST` | `127.0.0.1` | Address used to read the certificate Nginx serves. |
+| `REVERSE_PROXY_EXPIRY_WARNING_DAYS` | `14` | Certificates expiring sooner are highlighted. |
 
-> Set `REVERSE_PROXY_LETSENCRYPT_STAGING=true` while testing to avoid rate limits.
+The panel's own domain and every node FQDN are always rejected.
 
 ---
 
 ## SSL modes
 
-- **None** — plain HTTP proxy on port 80.
-- **Let's Encrypt** — certbot obtains and auto-renews the certificate. Port 80 must be open and the domain must already resolve to this host.
-- **Manual** — paste a PEM full-chain certificate and private key. The key is stored `0640` and never saved to the database.
+- **None**: plain HTTP proxy on port 80.
+- **Let's Encrypt**: certbot obtains the certificate and its timer renews it; the renewal hook reloads Nginx. Port 80 must be open and the domain must already resolve to this host.
+- **Manual**: paste a PEM full-chain certificate and private key. The plugin checks that the key matches, that the certificate covers the domain and that it has not expired. The key is stored on disk with `0600` permissions and never saved to the database.
 
-The **Re-sync** action on each proxy re-renders the vhost from the current allocation and SSL settings — useful after a server transfer or allocation change.
+Certificate expiry dates are shown in the proxy list and refreshed daily.
+
+---
+
+## Allocation changes and transfers
+
+A proxy always points at an allocation of its own server. If that allocation is removed from the server (released, deleted, or left behind by a transfer), the plugin takes the vhost down within a few minutes and marks the proxy *Allocation lost*, so a domain can never end up forwarding to someone else's server. Edit the proxy and pick a new allocation to bring it back.
+
+---
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `php artisan p:reverse-proxy:resync [--server=ID] [--sync]` | Rebuild the vhosts of every proxy, e.g. after changing settings. Queued by default. |
+| `php artisan p:reverse-proxy:reconcile` | Take orphaned proxies offline and delete vhost files no proxy owns. Runs every 5 minutes. |
+| `php artisan p:reverse-proxy:certificates` | Refresh certificate expiry dates. Runs daily. |
+
+---
+
+## Security notes
+
+- The web user can only run `nginx -t`, `nginx -s reload` and `/usr/local/sbin/pelican-reverse-proxy-certbot` as root. The wrapper accepts only the exact certbot calls the plugin makes, so certbot hook options cannot be passed through it.
+- The web user owns the vhost directory, which Nginx (running as root) includes. Treat the panel's web user as trusted, as with any panel that manages Nginx.
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

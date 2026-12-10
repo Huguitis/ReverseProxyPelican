@@ -2,18 +2,40 @@
 
 namespace ReverseProxy\Support;
 
-use InvalidArgumentException;
+use ReverseProxy\Exceptions\ProxyException;
 
 class NginxConfigBuilder
 {
+    public const MARKER = '# Managed by the Pelican Reverse Proxy plugin. Do not edit by hand.';
+
+    public const MAPS_FILE = '00-pelican-reverse-proxy-maps.conf';
+
+    private const CONNECTION_VARIABLE = '$pelican_proxy_connection';
+
+    private const DOMAIN_PATTERN = '/^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/';
+
+    private const ACME_LOCATION = 'location ^~ /.well-known/acme-challenge/';
+
+    public function normaliseDomain(string $domain): string
+    {
+        return rtrim(strtolower(trim($domain)), '.');
+    }
+
+    public function isValidDomain(string $domain): bool
+    {
+        if (! preg_match(self::DOMAIN_PATTERN, $domain) || filter_var($domain, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        return (bool) preg_match('/[a-z]/', substr($domain, strrpos($domain, '.') + 1));
+    }
+
     public function validateDomain(string $domain): string
     {
-        $domain = strtolower(trim($domain));
+        $domain = $this->normaliseDomain($domain);
 
-        $pattern = '/^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/';
-
-        if (! preg_match($pattern, $domain)) {
-            throw new InvalidArgumentException("\"{$domain}\" is not a valid domain name.");
+        if (! $this->isValidDomain($domain)) {
+            throw new ProxyException(trans('reverse-proxy::strings.errors.domain_invalid', ['domain' => $domain]));
         }
 
         return $domain;
@@ -24,7 +46,7 @@ class NginxConfigBuilder
         $host = trim($host);
 
         if (in_array($host, ['0.0.0.0', '::'], true)) {
-            throw new InvalidArgumentException("Cannot proxy to the wildcard address \"{$host}\". Pick an allocation with a routable IP or set an alias on it.");
+            throw new ProxyException(trans('reverse-proxy::strings.errors.host_wildcard', ['host' => $host]));
         }
 
         if (filter_var($host, FILTER_VALIDATE_IP)) {
@@ -35,16 +57,21 @@ class NginxConfigBuilder
             return $host;
         }
 
-        throw new InvalidArgumentException("\"{$host}\" is not a valid upstream host.");
+        throw new ProxyException(trans('reverse-proxy::strings.errors.host_invalid', ['host' => $host]));
     }
 
     public function validatePort(int $port): int
     {
         if ($port < 1 || $port > 65535) {
-            throw new InvalidArgumentException("\"{$port}\" is not a valid port.");
+            throw new ProxyException(trans('reverse-proxy::strings.errors.port_invalid', ['port' => $port]));
         }
 
         return $port;
+    }
+
+    public function isEligibleHost(string $host): bool
+    {
+        return $host !== '' && ! in_array($host, ['0.0.0.0', '::'], true);
     }
 
     public function fileName(string $domain): string
@@ -54,78 +81,110 @@ class NginxConfigBuilder
         return trim($safe, '.') . '.conf';
     }
 
+    public function domainFromFileName(string $fileName): ?string
+    {
+        if (! str_ends_with($fileName, '.conf')) {
+            return null;
+        }
+
+        $domain = substr($fileName, 0, -5);
+
+        return $this->isValidDomain($domain) ? $domain : null;
+    }
+
+    public function isManaged(string $config): bool
+    {
+        return str_starts_with($config, self::MARKER);
+    }
+
+    public function servesAcmeChallenge(string $config): bool
+    {
+        return str_contains($config, self::ACME_LOCATION)
+            && str_contains($config, 'root ' . $this->webroot() . ';');
+    }
+
+    public function hasServerNameConflict(string $nginxOutput, string $domain): bool
+    {
+        return str_contains($nginxOutput, 'conflicting server name "' . $domain . '"');
+    }
+
+    public function maps(): string
+    {
+        return $this->render(
+            $this->block('map $http_upgrade ' . self::CONNECTION_VARIABLE, [
+                'default upgrade;',
+                "'' close;",
+            ]),
+        );
+    }
+
     public function httpProxy(string $domain, string $host, int $port, bool $withAcme = false): string
     {
-        $acme = $withAcme ? $this->acmeLocation() : '';
-
-        return <<<NGINX
-        # Managed by the Pelican Reverse Proxy plugin. Do not edit by hand.
-        server {
-            listen 80;
-            listen [::]:80;
-            server_name {$domain};
-        {$acme}
-            location / {
-        {$this->locationBody($host, $port)}
-            }
-        }
-        NGINX;
+        return $this->render(
+            $this->block('server', [
+                'listen 80;',
+                'listen [::]:80;',
+                "server_name {$domain};",
+                ...($withAcme ? ['', ...$this->acmeLocation()] : []),
+                '',
+                ...$this->block('location /', $this->proxyDirectives($host, $port)),
+            ]),
+        );
     }
 
     public function httpsProxy(string $domain, string $host, int $port, string $certPath, string $keyPath, bool $withAcme = false): string
     {
-        $acme = $withAcme ? $this->acmeLocation() : '';
-        $hsts = config('reverse-proxy.proxy.hsts')
-            ? "        add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;\n"
-            : '';
+        $http2 = (bool) config('reverse-proxy.nginx.http2_directive');
+        $listen = $http2 ? 'ssl' : 'ssl http2';
 
-        return <<<NGINX
-        # Managed by the Pelican Reverse Proxy plugin. Do not edit by hand.
-        server {
-            listen 80;
-            listen [::]:80;
-            server_name {$domain};
-        {$acme}
-            location / {
-                return 301 https://\$host\$request_uri;
-            }
+        $tls = [
+            "listen 443 {$listen};",
+            "listen [::]:443 {$listen};",
+            ...($http2 ? ['http2 on;'] : []),
+            "server_name {$domain};",
+            '',
+            'ssl_certificate ' . $this->sanitizePath($certPath) . ';',
+            'ssl_certificate_key ' . $this->sanitizePath($keyPath) . ';',
+            'ssl_session_cache shared:pelican_proxy_ssl:10m;',
+            'ssl_session_timeout 1d;',
+            'ssl_session_tickets off;',
+            'ssl_protocols TLSv1.2 TLSv1.3;',
+            'ssl_prefer_server_ciphers off;',
+        ];
+
+        if (config('reverse-proxy.proxy.hsts')) {
+            $tls[] = 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;';
         }
 
-        server {
-            listen 443 ssl http2;
-            listen [::]:443 ssl http2;
-            server_name {$domain};
-
-            ssl_certificate {$certPath};
-            ssl_certificate_key {$keyPath};
-            ssl_session_cache shared:SSL:10m;
-            ssl_session_timeout 1d;
-            ssl_protocols TLSv1.2 TLSv1.3;
-            ssl_prefer_server_ciphers off;
-        {$hsts}{$acme}
-            location / {
-        {$this->locationBody($host, $port)}
-            }
-        }
-        NGINX;
+        return $this->render(
+            $this->block('server', [
+                'listen 80;',
+                'listen [::]:80;',
+                "server_name {$domain};",
+                ...($withAcme ? ['', ...$this->acmeLocation()] : []),
+                '',
+                ...$this->block('location /', ['return 301 https://$host$request_uri;']),
+            ]),
+            $this->block('server', [
+                ...$tls,
+                '',
+                ...$this->block('location /', $this->proxyDirectives($host, $port)),
+            ]),
+        );
     }
 
-    private function acmeLocation(): string
+    /** @return string[] */
+    private function acmeLocation(): array
     {
-        $webroot = $this->sanitizePath((string) config('reverse-proxy.letsencrypt.webroot'));
-
-        return <<<NGINX
-
-            location ^~ /.well-known/acme-challenge/ {
-                root {$webroot};
-                default_type "text/plain";
-                try_files \$uri =404;
-            }
-
-        NGINX;
+        return $this->block(self::ACME_LOCATION, [
+            'root ' . $this->webroot() . ';',
+            'default_type "text/plain";',
+            'try_files $uri =404;',
+        ]);
     }
 
-    private function locationBody(string $host, int $port): string
+    /** @return string[] */
+    private function proxyDirectives(string $host, int $port): array
     {
         $upstream = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? "[{$host}]" : $host;
 
@@ -141,7 +200,7 @@ class NginxConfigBuilder
 
         if (config('reverse-proxy.proxy.websockets')) {
             $lines[] = 'proxy_set_header Upgrade $http_upgrade;';
-            $lines[] = 'proxy_set_header Connection "upgrade";';
+            $lines[] = 'proxy_set_header Connection ' . self::CONNECTION_VARIABLE . ';';
             $lines[] = 'proxy_read_timeout 86400s;';
             $lines[] = 'proxy_send_timeout 86400s;';
         }
@@ -149,13 +208,37 @@ class NginxConfigBuilder
         $extra = trim((string) config('reverse-proxy.proxy.extra_location_directives'));
         if ($extra !== '') {
             foreach (preg_split('/\r\n|\r|\n/', $extra) as $line) {
-                $lines[] = trim($line);
+                if (trim($line) !== '') {
+                    $lines[] = trim($line);
+                }
             }
         }
 
-        return collect($lines)
-            ->map(fn (string $line) => '            ' . $line)
-            ->implode("\n");
+        return $lines;
+    }
+
+    /**
+     * @param  string[]  $lines
+     * @return string[]
+     */
+    private function block(string $header, array $lines): array
+    {
+        return [
+            "{$header} {",
+            ...array_map(fn (string $line) => $line === '' ? '' : '    ' . $line, $lines),
+            '}',
+        ];
+    }
+
+    /** @param  string[]  ...$blocks */
+    private function render(array ...$blocks): string
+    {
+        return self::MARKER . "\n\n" . implode("\n\n", array_map(fn (array $block) => implode("\n", $block), $blocks)) . "\n";
+    }
+
+    private function webroot(): string
+    {
+        return $this->sanitizePath(rtrim((string) config('reverse-proxy.letsencrypt.webroot'), '/'));
     }
 
     private function sanitizePath(string $path): string
