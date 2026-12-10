@@ -28,16 +28,21 @@ The proxy host must be able to reach each server's allocation `ip:port`. DNS for
 
 ### 1. Install the plugin
 
-Clone into `plugins/` as `reverse-proxy` (the folder name must match the plugin id):
+Download the latest release zip from [GitHub](https://github.com/Huguitis/ReverseProxyPelican/releases), then in the panel go to **Admin → Plugins → Import**, upload it and install it.
+
+From the command line instead:
 
 ```bash
-cd /var/www/pelican/plugins
-git clone https://github.com/Huguitis/ReverseProxyPelican.git reverse-proxy
+cd /tmp
+curl -L -o reverse-proxy.zip https://github.com/Huguitis/ReverseProxyPelican/archive/refs/heads/main.zip
+unzip -q reverse-proxy.zip
+mv ReverseProxyPelican-main /var/www/pelican/plugins/reverse-proxy
+chown -R www-data:www-data /var/www/pelican/plugins/reverse-proxy
 cd /var/www/pelican
-php artisan p:plugin:install
+php artisan p:plugin:install reverse-proxy
 ```
 
-Or upload the zip through the admin Plugins page and install from there. Later updates show up on the Plugins page and install with one click.
+The folder name must be `reverse-proxy`, matching the plugin id. Avoid installing with `git clone`: the panel stores the install state inside `plugin.json`, so `git pull` would conflict on later updates.
 
 ### 2. Run the setup script
 
@@ -59,9 +64,33 @@ Every server starts with a proxy limit of 0. Raise it on the admin server-edit p
 
 Server owners can always manage their proxies. Subusers need the **Reverse Proxies** permissions (read, create, update, delete) in the server's Users page. Admins without root need the **Server Proxy** permissions on their role.
 
+---
+
+## Updating
+
+From 1.1.0 on, new versions appear on **Admin → Plugins** and install with the **Update** button. Importing a newer zip over the installed plugin works too, and keeps its install state.
+
+After updating, restart the queue worker so it picks up the new code:
+
+```bash
+php artisan queue:restart
+```
+
 ### Upgrading from 1.0.0
 
-Re-run `setup.sh` after updating. It replaces the old sudoers rule, which allowed any certbot arguments, with the restricted wrapper, and installs the renewal hook so renewed certificates are actually served.
+1.0.0 has no update URL, so import the new zip through **Admin → Plugins → Import** (or replace the folder as in the command-line install above), then run as root:
+
+```bash
+cd /var/www/pelican
+php artisan migrate --force
+php artisan optimize:clear
+php artisan queue:restart
+sudo bash plugins/reverse-proxy/scripts/setup.sh
+```
+
+Re-running `setup.sh` is required: it replaces the old sudoers rule, which allowed any certbot arguments, with the restricted wrapper, and installs the renewal hook so renewed certificates are actually served.
+
+Subusers lose access to proxies until they are given the new **Reverse Proxies** permissions.
 
 ---
 
